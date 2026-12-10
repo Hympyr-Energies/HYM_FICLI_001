@@ -14,6 +14,10 @@ const comptes = {
   'bob@exemple.fr': { mdp: 'secret-bob-1234', nom: '', role: null }
 };
 const STATUTS = ['À appeler', 'À rappeler', 'Injoignable', 'Boudret', 'Fait ✅', 'Doublon', 'Ancien client (à sortir)'];
+// Statuts administrables (même règles que sql/46 : valeur figée, 5 statuts système, remplacement obligatoire d'un statut porté)
+const SYSTEME = ['À appeler', 'À rappeler', 'Fait ✅', 'Doublon', 'Ancien client (à sortir)'];
+let statutsAdmin = STATUTS.map((v, i) => ({ valeur: v, libelle: v === 'Fait ✅' ? 'Fait' : v, ordre: i + 1, ton: { 'À appeler': 'appeler', 'À rappeler': 'rappeler', 'Fait ✅': 'fait', Doublon: 'termine', 'Ancien client (à sortir)': 'termine' }[v] || 'injoignable', termine: ['Fait ✅', 'Doublon', 'Ancien client (à sortir)'].includes(v), systeme: SYSTEME.includes(v) }));
+const statutsTries = () => statutsAdmin.slice().sort((a, b) => a.ordre - b.ordre);
 const STATUTS_ADR = ['À vérifier', 'Vérifié ✅', 'Adresse obsolète'];
 const PROTEGES = ['existe', 'produits', 'email_maj', 'tel_maj', 'note', 'doublon_de', 'rappel_date', 'motif_sortie'];
 const PROTEGES_ADR = ['referent', 'tel_site', 'note_adr'];
@@ -66,7 +70,7 @@ function commun(m, depuisSuivi, depuisAdr) {
   return {
     suivi: [...suivi.values()].filter((r) => !depuisSuivi || r.maj_le > depuisSuivi), suivi_adresses: [...suiviAdr.values()].filter((r) => !depuisAdr || r.maj_le > depuisAdr),
     verrous: verrous.filter((v) => v.depuis >= lim && v.utilisateur !== m.nom).map((v) => ({ type_fiche: v.type_fiche, code: v.code, utilisateur: v.utilisateur, depuis: v.depuis })),
-    compteurs, dernier_export: meta.dernier_export || '', derniere_fiche: meta['derniere_fiche_' + m.nom] || ''
+    compteurs, dernier_export: meta.dernier_export || '', derniere_fiche: meta['derniere_fiche_' + m.nom] || '', statuts: statutsTries()
   };
 }
 function fusion(ancien, champs, proteges, efface, utilisateur, cleCode, code) {
@@ -106,7 +110,7 @@ http.createServer((req, res) => {
       case 'delta': return rep(200, { serveur_le: maintenant(), commun: commun(m, c.since, c.since_adr), n_suivi: suivi.size, n_adr: suiviAdr.size });
       case 'fiche_enregistrer': {
         if (!traite) return interdit();
-        const ch = c.champs || {}; if (ch.statut !== undefined && !STATUTS.includes(ch.statut)) return refus(400, 'requete', 'Statut inconnu.');
+        const ch = c.champs || {}; if (ch.statut !== undefined && !statutsAdmin.some((x) => x.valeur === ch.statut)) return refus(400, 'statut', 'Ce statut n\'existe plus : la liste vient d\'être mise à jour, choisissez-en un autre.');
         const r = fusion(suivi.get(c.code), ch, PROTEGES, c.effacements || [], m.nom, 'code_client', String(c.code)); suivi.set(String(c.code), r);
         appels.push({ id: appels.length + 1, horodatage: r.maj_le, jour: r.maj_le.slice(0, 10), utilisateur: m.nom, type_fiche: 'client', code: String(c.code), statut: r.statut, origine: 'appel' });
         if (c.code === 'ERREUR') return refus(502, 'base', 'Enregistrement impossible.');
@@ -118,6 +122,34 @@ http.createServer((req, res) => {
         const r = fusion(suiviAdr.get(c.code), ch, PROTEGES_ADR, c.effacements || [], m.nom, 'code_adresse', String(c.code)); suiviAdr.set(String(c.code), r);
         appels.push({ id: appels.length + 1, horodatage: r.maj_le, jour: r.maj_le.slice(0, 10), utilisateur: m.nom, type_fiche: 'adresse', code: String(c.code), statut: r.statut_adr, origine: 'appel' });
         return rep(200, { fiche: r, serveur_le: maintenant() });
+      }
+      case 'statut_enregistrer': {
+        if (m.role !== 'admin') return interdit();
+        const lib = String(c.libelle || '').replace(/\s+/g, ' ').trim(); if (lib.length < 2 || lib.length > 40) return refus(400, 'requete', 'Le libellé doit contenir entre 2 et 40 caractères.');
+        const pris = statutsAdmin.find((x) => x.valeur !== c.valeur && (x.libelle.toLowerCase() === lib.toLowerCase() || x.valeur.toLowerCase() === lib.toLowerCase()));
+        if (pris) return refus(409, 'doublon', (c.valeur ? 'Un autre statut s\'appelle déjà « ' : 'Un statut « ') + lib + ' » existe déjà.');
+        let st;
+        if (c.valeur === null || c.valeur === undefined) { st = { valeur: lib, libelle: lib, ordre: statutsAdmin.length + 1, ton: c.ton, termine: !!c.termine, systeme: false }; statutsAdmin.push(st); journal.unshift({ horodatage: maintenant(), auteur: m.nom, action: 'Statut ajouté', cible: lib, detail: '' }); }
+        else { st = statutsAdmin.find((x) => x.valeur === c.valeur); if (!st) return refus(400, 'requete', 'Ce statut n\'existe plus.'); Object.assign(st, { libelle: lib, ton: c.ton, termine: st.systeme ? st.termine : !!c.termine }); journal.unshift({ horodatage: maintenant(), auteur: m.nom, action: 'Statut modifié', cible: lib, detail: '' }); }
+        return rep(200, { statut: st, statuts: statutsTries(), serveur_le: maintenant() });
+      }
+      case 'statut_supprimer': {
+        if (m.role !== 'admin') return interdit();
+        const st = statutsAdmin.find((x) => x.valeur === c.valeur); if (!st) return refus(400, 'requete', 'Ce statut n\'existe plus.');
+        if (st.systeme) return refus(400, 'requete', 'Le statut « ' + st.libelle + ' » porte une règle du cockpit : il peut être renommé, pas supprimé.');
+        const fiches = [...suivi.values()].filter((r) => r.statut === st.valeur);
+        if (fiches.length && !c.remplacement) return refus(409, 'utilise', 'Le statut « ' + st.libelle + ' » est porté par ' + fiches.length + ' fiche(s) : choisissez un statut de remplacement.');
+        if (fiches.length && (['À rappeler', 'Doublon', 'Ancien client (à sortir)'].includes(c.remplacement) || !statutsAdmin.some((x) => x.valeur === c.remplacement) || c.remplacement === st.valeur)) return refus(400, 'requete', 'Statut de remplacement invalide.');
+        fiches.forEach((r) => { r.statut = c.remplacement; r.maj_le = maintenant(); });
+        statutsAdmin = statutsAdmin.filter((x) => x !== st); statutsTries().forEach((x, i) => { x.ordre = i + 1; });
+        journal.unshift({ horodatage: maintenant(), auteur: m.nom, action: 'Statut supprimé', cible: st.libelle, detail: fiches.length + ' fiche(s)' });
+        return rep(200, { supprime: st.valeur, fiches: fiches.length, remplacement: fiches.length ? c.remplacement : null, statuts: statutsTries(), serveur_le: maintenant() });
+      }
+      case 'statuts_ordonner': {
+        if (m.role !== 'admin') return interdit();
+        const v = c.valeurs || []; if (v.length !== statutsAdmin.length || !statutsAdmin.every((x) => v.includes(x.valeur))) return refus(400, 'requete', 'La liste a changé entre-temps : rechargez la page.');
+        v.forEach((x, i) => { statutsAdmin.find((s) => s.valeur === x).ordre = i + 1; });
+        return rep(200, { statuts: statutsTries() });
       }
       case 'reattribuer': {
         if (m.role !== 'admin') return interdit(); const code = String(c.code), ancien = suivi.get(code) || {};

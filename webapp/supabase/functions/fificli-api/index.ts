@@ -16,6 +16,7 @@
 //   bootstrap {classeur:{clients,adresses}} · delta {since,since_adr} · fiche_enregistrer · adresse_enregistrer
 //   reattribuer · rappels_reprogrammer {codes, de, vers} · presence · export_confirmer · rapport {jours} · reinitialiser {confirmation}
 //   ticket_creer · ticket_lister · ticket_maj · classeur_ajouter · classeur_publier · restaurer
+//   statut_enregistrer {valeur|null, libelle, ton, termine} · statut_supprimer {valeur, remplacement} · statuts_ordonner {valeurs} (admin)
 //   Erreurs : 400 requête invalide · 401 identifiants/jeton · 403 droits insuffisants · 502 base injoignable.
 
 // Origines autorisées : celle des outils Hympyr (GitHub Pages de l'organisation Hympyr-Energies), plus celles de la variable
@@ -32,7 +33,18 @@ const ENV = {
   serveur: Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
 };
 
-const STATUTS = ["À appeler", "À rappeler", "Injoignable", "Boudret", "Fait ✅", "Doublon", "Ancien client (à sortir)"];
+// Statuts d'appel : liste administrable dans la table fificli_statuts (sql/46). Cette liste ne sert que de secours tant que
+// le script SQL n'a pas été exécuté (même contenu que la reprise initiale).
+const STATUTS_DEFAUT = [
+  { valeur: "À appeler", libelle: "À appeler", ordre: 1, ton: "appeler", termine: false, systeme: true },
+  { valeur: "À rappeler", libelle: "À rappeler", ordre: 2, ton: "rappeler", termine: false, systeme: true },
+  { valeur: "Injoignable", libelle: "Injoignable", ordre: 3, ton: "injoignable", termine: false, systeme: false },
+  { valeur: "Boudret", libelle: "Boudret", ordre: 4, ton: "injoignable", termine: false, systeme: false },
+  { valeur: "Fait ✅", libelle: "Fait", ordre: 5, ton: "fait", termine: true, systeme: true },
+  { valeur: "Doublon", libelle: "Doublon", ordre: 6, ton: "termine", termine: true, systeme: true },
+  { valeur: "Ancien client (à sortir)", libelle: "Ancien client (à sortir)", ordre: 7, ton: "termine", termine: true, systeme: true },
+];
+const TONS = ["appeler", "rappeler", "injoignable", "fait", "termine"];
 const STATUTS_ADRESSE = ["À vérifier", "Vérifié ✅", "Adresse obsolète"];
 const EXISTE = ["", "Oui", "Non", "Incertain"];
 const TYPES_TICKET = ["probleme", "suggestion", "question"];
@@ -95,6 +107,17 @@ async function compter(table: string): Promise<number> {
   await r.body?.cancel();
   return m ? Number(m[1]) : -1;
 }
+/** Statuts d'appel (fificli_statuts), gardés 10 s en mémoire : la base refuse de toute façon un statut inconnu (clé étrangère). */
+let cacheStatuts: { liste: any[]; jusqua: number } | null = null;
+async function statuts(frais = false): Promise<any[]> {
+  if (!frais && cacheStatuts && cacheStatuts.jusqua > Date.now()) return cacheStatuts.liste;
+  const r = await rest(`/fificli_statuts?select=valeur,libelle,ordre,ton,termine,systeme&order=ordre,libelle`);
+  // Table absente (script SQL 46 pas encore exécuté) : liste d'origine.
+  const liste = r.ok ? await r.json() : (await r.body?.cancel(), STATUTS_DEFAUT);
+  cacheStatuts = { liste: Array.isArray(liste) && liste.length ? liste : STATUTS_DEFAUT, jusqua: Date.now() + 10_000 };
+  return cacheStatuts.liste;
+}
+const statutConnu = async (v: unknown) => typeof v === "string" && (await statuts()).some((s) => s.valeur === v);
 const jourUtc = () => new Date().toISOString().slice(0, 10);
 const maintenantUtc = () => new Date().toISOString().slice(0, 19);
 
@@ -139,13 +162,14 @@ const texte = (v: unknown, max = 4000) => (typeof v === "string" ? v.slice(0, ma
 async function etatCommun(m: Membre, depuis?: { suivi: string; adr: string }) {
   const filtre = (cle: string, v?: string) => (v ? `&${cle}=gt.${q(v)}` : "");
   const limiteVerrou = new Date(Date.now() - VERROU_MINUTES * 60_000).toISOString().slice(0, 19);
-  const [suivi, adresses, verrous, appelsJour, exp, derniere] = await Promise.all([
+  const [suivi, adresses, verrous, appelsJour, exp, derniere, listeStatuts] = await Promise.all([
     tout(`/suivi?select=*${filtre("maj_le", depuis?.suivi)}`, "code_client"),
     tout(`/suivi_adresses?select=*${filtre("maj_le", depuis?.adr)}`, "code_adresse"),
     rest(`/verrous?select=type_fiche,code,utilisateur,depuis&depuis=gte.${q(limiteVerrou)}&utilisateur=neq.${q(m.nom)}`).then((r) => (r.ok ? r.json() : [])),
     tout(`/appels?select=utilisateur,type_fiche,code&jour=eq.${jourUtc()}&origine=eq.appel`, "id"),
     rest(`/meta?cle=eq.dernier_export&select=valeur&limit=1`).then((r) => (r.ok ? r.json() : [])),
     rest(`/meta?cle=eq.${q("derniere_fiche_" + m.nom)}&select=valeur&limit=1`).then((r) => (r.ok ? r.json() : [])),
+    statuts(),
   ]);
   // Clients distincts appelés aujourd'hui, par personne et par type de fiche.
   const vus = new Set<string>();
@@ -158,7 +182,7 @@ async function etatCommun(m: Membre, depuis?: { suivi: string; adr: string }) {
     compteurs[c] = (compteurs[c] ?? 0) + 1;
   }
   return {
-    suivi, suivi_adresses: adresses, verrous, compteurs,
+    suivi, suivi_adresses: adresses, verrous, compteurs, statuts: listeStatuts,
     dernier_export: exp?.[0]?.valeur ?? "", derniere_fiche: derniere?.[0]?.valeur ?? "",
   };
 }
@@ -251,7 +275,7 @@ async function traiter(req: Request): Promise<Response> {
       const code = texte(c.code, 80).trim();
       const ch = c.champs ?? {};
       if (!code || typeof ch !== "object") return refus("requete", "Fiche invalide.", 400);
-      if (ch.statut !== undefined && !STATUTS.includes(ch.statut)) return refus("requete", "Statut inconnu.", 400);
+      if (ch.statut !== undefined && !(await statutConnu(ch.statut))) return refus("statut", "Ce statut n'existe plus : la liste vient d'être mise à jour, choisissez-en un autre.", 400);
       if (ch.existe !== undefined && !EXISTE.includes(ch.existe)) return refus("requete", "Valeur « client actif » inconnue.", 400);
       const efface = Array.isArray(c.effacements) ? c.effacements.filter((x: unknown) => typeof x === "string").slice(0, 20) : [];
       const r = await rpc("fificli_enregistrer_fiche", { p_code: code, p_utilisateur: m.nom, p_champs: ch, p_effacements: efface, p_journaliser: true });
@@ -274,7 +298,7 @@ async function traiter(req: Request): Promise<Response> {
       const code = texte(c.code, 80).trim();
       const statut = texte(c.statut, 60);
       const traitant = texte(c.traitant, 80);
-      if (!code || !STATUTS.includes(statut)) return refus("requete", "Réattribution invalide.", 400);
+      if (!code || !(await statutConnu(statut))) return refus("requete", "Réattribution invalide.", 400);
       if (traitant) {
         const l = await rest(`/fificli_membres?nom=eq.${q(traitant)}&actif=eq.true&role=in.(commercial,admin)&select=nom&limit=1`).then((r) => r.json());
         if (!Array.isArray(l) || l.length !== 1) return refus("requete", "Personne inconnue.", 400);
@@ -299,6 +323,40 @@ async function traiter(req: Request): Promise<Response> {
         if (e?.code === "42501") return refus("droits", e.message || "Votre profil ne permet pas cette action.", 403);
         if (e?.code === "22023") return refus("requete", e.message || "Requête invalide.", 400);
         return refus("base", "Reprogrammation impossible.", 502);
+      }
+      return reponse(await r.json());
+    }
+    /* ----- statuts d'appel (profil admin) : la base revérifie le rôle et applique le garde-fou (sql/46) ----- */
+    if (c.action === "statut_enregistrer" || c.action === "statut_supprimer" || c.action === "statuts_ordonner") {
+      if (m.role !== "admin") return interdit();
+      let r: Response;
+      if (c.action === "statut_enregistrer") {
+        const valeur = c.valeur === null || c.valeur === undefined ? null : texte(c.valeur, 60);
+        const libelle = texte(c.libelle, 60).trim();
+        const ton = texte(c.ton, 20);
+        if (libelle.length < 2 || libelle.length > 40) return refus("requete", "Le libellé doit contenir entre 2 et 40 caractères.", 400);
+        if (!TONS.includes(ton)) return refus("requete", "Couleur inconnue.", 400);
+        r = await rpcPersonne("fificli_statut_enregistrer", { p_valeur: valeur, p_libelle: libelle, p_ton: ton, p_termine: !!c.termine }, jeton);
+      } else if (c.action === "statut_supprimer") {
+        const valeur = texte(c.valeur, 60);
+        const remplacement = c.remplacement ? texte(c.remplacement, 60) : null;
+        if (!valeur) return refus("requete", "Statut manquant.", 400);
+        r = await rpcPersonne("fificli_statut_supprimer", { p_valeur: valeur, p_remplacement: remplacement }, jeton);
+      } else {
+        const valeurs = Array.isArray(c.valeurs) ? c.valeurs.filter((x: unknown) => typeof x === "string").slice(0, 50) : [];
+        if (!valeurs.length) return refus("requete", "Ordre invalide.", 400);
+        r = await rpcPersonne("fificli_statuts_ordonner", { p_valeurs: valeurs }, jeton);
+      }
+      cacheStatuts = null;
+      if (!r.ok) {
+        const e = await r.json().catch(() => ({}));
+        console.error(c.action, r.status, e?.code, e?.message);
+        if (e?.code === "42501") return refus("droits", e.message || "Votre profil ne permet pas cette action.", 403);
+        if (e?.code === "23503") return refus("utilise", e.message || "Ce statut est encore utilisé.", 409);
+        if (e?.code === "23505") return refus("doublon", e.message || "Ce libellé existe déjà.", 409);
+        if (e?.code === "22023") return refus("requete", e.message || "Requête invalide.", 400);
+        if (e?.code === "PGRST202" || e?.code === "42883") return refus("config", "La gestion des statuts n'est pas encore installée (script SQL 46).", 501);
+        return refus("base", "Enregistrement impossible.", 502);
       }
       return reponse(await r.json());
     }
@@ -402,6 +460,17 @@ async function traiter(req: Request): Promise<Response> {
       if (m.role !== "admin") return interdit();
       const lignes = Array.isArray(c.lignes) ? c.lignes.slice(0, 300) : [];
       const type = c.type === "adresse" ? "adresse" : "client";
+      // Statut du fichier : valeur stockée ou libellé affiché (un statut renommé reste reconnu) ; un statut supprimé arrête tout avant écriture.
+      const liste = type === "client" ? await statuts(true) : [];
+      const parLibelle = new Map(liste.map((s: any) => [String(s.libelle).toLowerCase(), s.valeur]));
+      for (const l of lignes) {
+        if (type !== "client" || !l?.champs || typeof l.champs.statut !== "string") continue;
+        const v = l.champs.statut;
+        if (liste.some((s: any) => s.valeur === v)) continue;
+        const trouve = parLibelle.get(v.trim().toLowerCase());
+        if (!trouve) return refus("requete", `Statut inconnu « ${v.slice(0, 60)} » (fiche ${texte(l.code, 80)}) : créez-le ou corrigez le fichier, rien n'a été restauré dans ce lot.`, 400);
+        l.champs.statut = trouve;
+      }
       let n = 0;
       for (const l of lignes) {
         const code = texte(l?.code, 80).trim();

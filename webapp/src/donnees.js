@@ -76,6 +76,7 @@
     suivreMajLe(c.suivi || [], 'suivi'); suivreMajLe(c.suivi_adresses || [], 'adr');
     D.verrous = c.verrous || []; D.compteurs = c.compteurs || {};
     D.dernierExport = c.dernier_export || ''; D.derniereFiche = c.derniere_fiche || '';
+    return H.appliquerStatuts(c.statuts);   // liste administrée (Pilotage > Statuts) : true si elle a changé
   }
 
   /** Chargement initial (ou complet) : classeur (cache si à jour), membres, suivi, présence. */
@@ -109,10 +110,10 @@
     var recul = function (ts) { if (!ts) return ''; var d = new Date(ts + 'Z'); return isNaN(d) ? '' : new Date(d.getTime() - 4000).toISOString().slice(0, 19); };
     enCours = APP.nuage('delta', { since: recul(D.majLe.suivi), since_adr: recul(D.majLe.adr) }, 40000).then(function (r) {
       var avant = JSON.stringify([D.verrous, D.compteurs, D.dernierExport]);
-      appliquerCommun(r.commun, true);
+      var statutsChanges = appliquerCommun(r.commun, true);
       derniereActu = Date.now();
       D.synchro = { etat: 'ok', le: new Date(), message: '' }; APP.emettre('synchro');
-      var diff = (r.commun.suivi || []).length + (r.commun.suivi_adresses || []).length > 0 || avant !== JSON.stringify([D.verrous, D.compteurs, D.dernierExport]);
+      var diff = statutsChanges || (r.commun.suivi || []).length + (r.commun.suivi_adresses || []).length > 0 || avant !== JSON.stringify([D.verrous, D.compteurs, D.dernierExport]);
       if (r.n_suivi >= 0 && r.n_suivi !== D.suivi.size) { enCours = null; return D.charger().then(function () { return true; }); }   // lignes supprimées (réinitialisation) : rechargement complet
       if (diff) APP.emettre('donnees', { complet: false });
       return diff;

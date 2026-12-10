@@ -19,6 +19,7 @@ t.verrous.push({ cle: 'client:C00001:Quentin', type_fiche: 'client', code: 'C000
 let idTicket = 1;
 
 function filtrer(table, params) {
+  if (!t[table]) { const e = new Error('table absente'); e.absente = true; throw e; }
   let lignes = t[table].slice();
   for (const [k, v] of params.entries()) {
     if (['select', 'order', 'limit', 'offset', 'on_conflict'].includes(k)) continue;
@@ -51,6 +52,17 @@ async function fauxFetch(url, init = {}) {
   if (u.pathname === '/auth/v1/recover') { t.recover = corps.email; return json({}); }
   if (!u.pathname.startsWith('/rest/v1/')) return json({}, 404);
   const chemin = u.pathname.replace('/rest/v1/', '');
+  if (['rpc/fificli_statut_enregistrer', 'rpc/fificli_statut_supprimer', 'rpc/fificli_statuts_ordonner'].includes(chemin)) {
+    // statuts d'appel : jeton de la personne ; la vraie base revérifie le rôle (sql/46), le faux se contente de tracer l'appel
+    const e = jetons.get((entetes.get('authorization') || '').replace(/^Bearer\s+/i, ''));
+    t.rpcStatut = { nom: chemin.slice(4), apikey: entetes.get('apikey'), email: e, corps };
+    if (entetes.get('apikey') !== 'cle-anon' || !e) return json({ message: 'JWT invalide' }, 401);
+    if (!t.fificli_statuts) return json({ code: 'PGRST202', message: 'fonction absente' }, 404);
+    if (chemin.endsWith('supprimer') && corps.p_valeur === 'Boudret' && !corps.p_remplacement) return json({ code: '23503', message: 'Le statut « Boudret » est porté par 3 fiche(s) : choisissez un statut de remplacement.', details: '3' }, 409);
+    if (chemin.endsWith('enregistrer') && corps.p_libelle === 'Doublon') return json({ code: '23505', message: 'Un statut « Doublon » existe déjà.' }, 409);
+    if (chemin.endsWith('enregistrer') && corps.p_valeur === null) t.fificli_statuts.push({ valeur: corps.p_libelle, libelle: corps.p_libelle, ordre: 99, ton: corps.p_ton, termine: corps.p_termine, systeme: false });
+    return json({ statuts: t.fificli_statuts });
+  }
   if (chemin === 'rpc/fificli_reprogrammer_rappels') {
     // appelée avec le jeton de la personne (clé publique + Bearer utilisateur) : la base lit l'identité dans le jeton
     const e = jetons.get((entetes.get('authorization') || '').replace(/^Bearer\s+/i, ''));
@@ -78,6 +90,7 @@ async function fauxFetch(url, init = {}) {
     if (chemin === 'fificli_tickets') { const l = Object.assign({ id: idTicket++, cree_le: new Date().toISOString(), statut: 'nouveau', reponse: '', traite_par: '' }, corps); t.fificli_tickets.push(l); return json([l], 201); }
     if (chemin === 'meta') { corps.forEach((m) => { const e = t.meta.find((x) => x.cle === m.cle); if (e) e.valeur = m.valeur; else t.meta.push(m); }); return json(null, 201); }
   }
+  if (!t[chemin]) return json({ code: 'PGRST205', message: 'table absente' }, 404);
   if (init.method === 'PATCH') { filtrer(chemin, u.searchParams).forEach((l) => Object.assign(l, corps)); return json(null, 204); }
   let lignes = filtrer(chemin, u.searchParams);
   const total = lignes.length, off = +u.searchParams.get('offset') || 0, lim = u.searchParams.get('limit') ? +u.searchParams.get('limit') : 1000;
@@ -233,6 +246,48 @@ const connexion = async (email) => (await appeler({ action: 'login', email, pass
     assert.strictEqual((await appeler({ action: 'classeur_publier', cle: 'clients', attendu: 3 }, a.access_token)).json.version, 4);
     assert.strictEqual((await appeler({ action: 'classeur_publier', cle: 'clients', attendu: 9 }, a.access_token)).statut, 502);
     const r = await appeler({ action: 'restaurer', type: 'client', lignes: [{ code: 'R1', traite_par: 'Chloé', champs: { statut: 'Fait ✅' } }, { code: '', champs: {} }] }, a.access_token); assert.strictEqual(r.json.restaurees, 1);
+  });
+  await groupe('statuts d\'appel : liste d\'origine sans table, liste administrée ensuite, validation des fiches', async () => {
+    const c = await connexion('chloe@exemple.fr'), a = await connexion('quentin@exemple.fr');
+    delete t.fificli_statuts;
+    let b = await appeler({ action: 'bootstrap', classeur: { clients: 3, adresses: 1 } }, c.access_token);
+    assert.strictEqual(b.statut, 200); assert.strictEqual(b.json.commun.statuts.length, 7, 'sans script SQL : liste d\'origine'); assert.strictEqual(b.json.commun.statuts[4].libelle, 'Fait');
+    const sansSql = await appeler({ action: 'statut_enregistrer', valeur: null, libelle: 'Messagerie', ton: 'injoignable' }, a.access_token);
+    assert.strictEqual(sansSql.statut, 501); assert.match(sansSql.json.message, /SQL 46/);
+    t.fificli_statuts = [{ valeur: 'À appeler', libelle: 'À appeler', ordre: 1, ton: 'appeler', termine: false, systeme: true }, { valeur: 'Fait ✅', libelle: 'Terminé', ordre: 2, ton: 'fait', termine: true, systeme: true }];
+    const cree = await appeler({ action: 'statut_enregistrer', valeur: null, libelle: '  Messagerie ', ton: 'injoignable', termine: false }, a.access_token);
+    assert.strictEqual(cree.statut, 200); assert.ok(cree.json.statuts.some((s) => s.valeur === 'Messagerie'));
+    assert.strictEqual(t.rpcStatut.apikey, 'cle-anon', 'jamais la clé serveur'); assert.strictEqual(t.rpcStatut.email, 'quentin@exemple.fr');
+    assert.deepStrictEqual(t.rpcStatut.corps, { p_valeur: null, p_libelle: 'Messagerie', p_ton: 'injoignable', p_termine: false });
+    b = await appeler({ action: 'delta', since: '2099-01-01T00:00:00', since_adr: '' }, c.access_token);
+    assert.deepStrictEqual(b.json.commun.statuts.map((s) => s.valeur), ['À appeler', 'Fait ✅', 'Messagerie'], 'le nouveau statut part tout de suite (cache vidé)');
+    // fiche : statut connu accepté, statut inexistant refusé
+    assert.strictEqual((await appeler({ action: 'fiche_enregistrer', code: 'S1', champs: { statut: 'Messagerie' } }, c.access_token)).statut, 200);
+    const inconnu = await appeler({ action: 'fiche_enregistrer', code: 'S1', champs: { statut: 'Boudret' } }, c.access_token);
+    assert.strictEqual(inconnu.statut, 400); assert.strictEqual(inconnu.json.code, 'statut');
+    assert.strictEqual((await appeler({ action: 'fiche_enregistrer', code: 'S1', champs: { statut: '' } }, c.access_token)).statut, 400, 'statut vide refusé');
+    // droits : seul l'admin, refus avant tout appel à la base
+    t.rpcStatut = null;
+    assert.strictEqual((await appeler({ action: 'statut_enregistrer', valeur: null, libelle: 'Test', ton: 'appeler' }, c.access_token)).statut, 403);
+    assert.strictEqual((await appeler({ action: 'statut_supprimer', valeur: 'Messagerie' }, c.access_token)).statut, 403);
+    assert.strictEqual(t.rpcStatut, null);
+    // validations
+    assert.strictEqual((await appeler({ action: 'statut_enregistrer', valeur: null, libelle: 'X', ton: 'appeler' }, a.access_token)).statut, 400);
+    assert.strictEqual((await appeler({ action: 'statut_enregistrer', valeur: null, libelle: 'Rouge', ton: 'rouge' }, a.access_token)).statut, 400);
+    assert.strictEqual((await appeler({ action: 'statuts_ordonner', valeurs: [] }, a.access_token)).statut, 400);
+    // erreurs de la base traduites
+    const doublon = await appeler({ action: 'statut_enregistrer', valeur: null, libelle: 'Doublon', ton: 'termine' }, a.access_token);
+    assert.strictEqual(doublon.statut, 409); assert.strictEqual(doublon.json.code, 'doublon');
+    const utilise = await appeler({ action: 'statut_supprimer', valeur: 'Boudret' }, a.access_token);
+    assert.strictEqual(utilise.statut, 409); assert.strictEqual(utilise.json.code, 'utilise'); assert.match(utilise.json.message, /remplacement/);
+    assert.strictEqual((await appeler({ action: 'statut_supprimer', valeur: 'Boudret', remplacement: 'Messagerie' }, a.access_token)).statut, 200);
+    assert.deepStrictEqual(t.rpcStatut.corps, { p_valeur: 'Boudret', p_remplacement: 'Messagerie' });
+    // restauration : un libellé renommé est reconnu, un statut inconnu arrête le lot avant écriture
+    const n = t.suivi.length;
+    const r1 = await appeler({ action: 'restaurer', type: 'client', lignes: [{ code: 'R9', traite_par: 'Chloé', champs: { statut: 'terminé' } }] }, a.access_token);
+    assert.strictEqual(r1.statut, 200); assert.strictEqual(t.suivi.find((x) => x.code_client === 'R9').statut, 'Fait ✅');
+    const r2 = await appeler({ action: 'restaurer', type: 'client', lignes: [{ code: 'R10', champs: { statut: 'Fait ✅' } }, { code: 'R11', champs: { statut: 'Disparu' } }] }, a.access_token);
+    assert.strictEqual(r2.statut, 400); assert.match(r2.json.message, /Disparu/); assert.strictEqual(t.suivi.length, n + 1, 'rien d\'écrit');
   });
   await groupe('mot de passe : longueur minimale et changement', async () => {
     const c = await connexion('chloe@exemple.fr');

@@ -23,7 +23,31 @@
   H.MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 
   /** Les écrans n'affichent pas le symbole historique des statuts (« Fait ✅ ») : la valeur stockée reste celle de l'ancien outil. */
-  H.libelle = function (valeur) { return String(valeur === null || valeur === undefined ? '' : valeur).replace(/\s*✅\s*/g, '').trim(); };
+  /*  Statuts d'appel administrables (table fificli_statuts, sql/46) : la valeur stockée ne change jamais, l'administrateur modifie le
+      libellé affiché, la couleur (ton) et, pour un statut ajouté, s'il clôt la fiche. Sans liste reçue, on garde celle d'origine. */
+  H.LIBELLES_STATUT = { 'Fait ✅': 'Fait' };
+  H.TONS_STATUT = { 'À appeler': 'appeler', 'À rappeler': 'rappeler', 'Injoignable': 'injoignable', 'Boudret': 'injoignable', 'Fait ✅': 'fait', 'Doublon': 'termine', 'Ancien client (à sortir)': 'termine' };
+  H.STATUTS_DETAIL = [];
+  /** Statuts dont la valeur porte une règle de l'écran (date de rappel, n° de doublon, motif de sortie, statut par défaut). */
+  H.STATUTS_REGLE = { 'À appeler': 'Statut par défaut des fiches non traitées', 'À rappeler': 'Demande une date de rappel', 'Fait ✅': 'Fiche terminée', 'Doublon': 'Demande le n° du client en double', 'Ancien client (à sortir)': 'Demande un motif de sortie' };
+  H.TONS = [{ v: 'appeler', l: 'Bleu' }, { v: 'rappeler', l: 'Orange' }, { v: 'injoignable', l: 'Gris' }, { v: 'fait', l: 'Vert' }, { v: 'termine', l: 'Discret' }];
+  /** liste = [{valeur, libelle, ordre, ton, termine, systeme}] ; renvoie true si quelque chose a changé. */
+  H.appliquerStatuts = function (liste) {
+    if (!Array.isArray(liste) || !liste.length) return false;
+    var tri = liste.slice().sort(function (a, b) { return (a.ordre - b.ordre) || (a.libelle < b.libelle ? -1 : 1); });
+    var avant = JSON.stringify(H.STATUTS_DETAIL);
+    H.STATUTS_DETAIL = tri.map(function (s) { return { valeur: s.valeur, libelle: s.libelle, ordre: s.ordre, ton: s.ton, termine: !!s.termine, systeme: !!s.systeme }; });
+    H.STATUTS = tri.map(function (s) { return s.valeur; });
+    H.STATUTS_TERMINES = tri.filter(function (s) { return s.termine; }).map(function (s) { return s.valeur; });
+    var lib = {}, ton = {}; tri.forEach(function (s) { lib[s.valeur] = s.libelle; ton[s.valeur] = s.ton; });
+    H.LIBELLES_STATUT = lib; H.TONS_STATUT = Object.assign({}, H.TONS_STATUT, ton);
+    return avant !== JSON.stringify(H.STATUTS_DETAIL);
+  };
+  H.libelle = function (valeur) {
+    if (valeur !== null && valeur !== undefined && Object.prototype.hasOwnProperty.call(H.LIBELLES_STATUT, valeur)) return H.LIBELLES_STATUT[valeur];
+    return String(valeur === null || valeur === undefined ? '' : valeur).replace(/\s*✅\s*/g, '').trim();
+  };
+  H.tonStatut = function (valeur) { return H.TONS_STATUT[valeur] || 'appeler'; };
   H.estTermine = function (statut) { return H.STATUTS_TERMINES.indexOf(statut) >= 0; };
 
   /* ------------------------------------------------------------------ texte */
