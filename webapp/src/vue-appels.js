@@ -152,7 +152,7 @@
     }
     return h + '</article>';
   }
-  function statutClasse(s) { return { 'À appeler': 'appeler', 'À rappeler': 'rappeler', 'Injoignable': 'injoignable', 'Boudret': 'injoignable', 'Fait ✅': 'fait', 'Doublon': 'termine', 'Ancien client (à sortir)': 'termine' }[s] || 'appeler'; }
+  function statutClasse(s) { return H.tonStatut(s); }
 
   /* ------------------------------------------------------------------ formulaire : résultat de l'appel */
   function htmlForm(f) {

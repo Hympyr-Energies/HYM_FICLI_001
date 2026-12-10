@@ -13,6 +13,7 @@ Mêmes fonctionnalités et mêmes règles de calcul que l'ancien outil (vérifi�
 | **Rappels** | Calendrier mensuel de la charge à venir, liste des clients à rappeler par jour ; reprogrammation en lot (cases à cocher ou « Tout sélectionner », puis nouvelle date) : une commerciale déplace ses propres rappels, un admin ceux de n'importe quel compte (règle appliquée par la base, `fificli_reprogrammer_rappels`, tracée au journal et, pour un admin sur le compte d'un autre, dans l'historique des actions du portail) |
 | **Export** (commerciales) | CSV et Excel du suivi et des points de livraison, confirmation d'export |
 | **Pilotage** (manager, admin) | Objectif, performance par commerciale, reporting journalier, journal, tickets, exports (admin), données : import du classeur, restauration CSV, réinitialisation (manager) |
+| **Pilotage > Statuts** (admin) | Ajout, renommage, couleur, ordre et suppression des statuts de « Résultat de l'appel » (table `fificli_statuts`). La valeur stockée d'un statut ne change jamais : renommer ne touche aucune fiche. Les 5 statuts qui portent une règle (À appeler, À rappeler, Fait, Doublon, Ancien client) se renomment mais ne se suppriment pas. Un statut encore porté par des fiches ne se supprime qu'avec un statut de remplacement (clé étrangère `suivi.statut`, historique de chaque fiche, journal et historique des actions du portail). |
 | **Ticket** (bouton en bas à droite) | Envoi d'un problème, d'une suggestion ou d'une question, avec l'écran concerné ; suivi des réponses |
 
 Rôles : `commercial` (Chloé, Patricia), `manager` (Mika), `admin` (Quentin). Ils viennent de la table `fificli_membres`, plus d'un mot de passe en dur dans le code.
@@ -59,7 +60,7 @@ python3 build.py --api-url https://cmvkijtlkzfwnzipgstc.supabase.co/functions/v1
 
 ```bash
 node tests/syntaxe.js                       # syntaxe des modules
-node tests/fonction.test.js                 # fonction Edge réelle contre un faux Supabase (16 groupes)
+node tests/fonction.test.js                 # fonction Edge réelle contre un faux Supabase (18 groupes)
 node tests/parite.test.js                   # parité avec l'ancien Python, sur une référence figée (tests/reference.json, jeu synthétique)
 node tests/serveur_simule.js 8781           # faux serveur pour essayer l'interface (python3 build.py --api-url http://127.0.0.1:8781 --out dist-test/index.html)
 ```

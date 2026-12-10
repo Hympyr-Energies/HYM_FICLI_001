@@ -1,4 +1,4 @@
-/* Cockpit appels · écran Pilotage (manager, administrateur) : objectif, équipe, reporting, journal, tickets, exports, données. */
+/* Cockpit appels · écran Pilotage (manager, administrateur) : objectif, équipe, reporting, journal, tickets, exports, statuts (admin), données. */
 (function () {
   'use strict';
   var APP = window.APP, H = APP.H, D = APP.D, $ = APP.$, $$ = APP.$$, esc = APP.esc, icon = APP.icon, U = APP.ui;
@@ -8,7 +8,7 @@
 
   function sections() {
     var s = [{ v: 'objectif', l: 'Objectif' }, { v: 'equipe', l: 'Équipe' }, { v: 'reporting', l: 'Reporting' }, { v: 'journal', l: 'Journal' }, { v: 'tickets', l: 'Tickets' }];
-    if (D.estRole('admin')) s.push({ v: 'exports', l: 'Exports' });
+    if (D.estRole('admin')) s.push({ v: 'exports', l: 'Exports' }, { v: 'statuts', l: 'Statuts' });
     s.push({ v: 'donnees', l: 'Données' });
     return s;
   }
@@ -150,8 +150,114 @@
     return String(v);
   }
 
+  /* ------------------------------------------------------------------ statuts d'appel (administrateur) */
+  // La base fait foi (sql/46) : rôle revérifié, clé étrangère sur suivi.statut, remplacement obligatoire d'un statut encore porté.
+  var SANS_REMPLACEMENT = ['À rappeler', 'Doublon', 'Ancien client (à sortir)'];   // demandent une information complémentaire
+  // Fiches du classeur qui affichent ce statut (une fiche jamais traitée compte comme « À appeler », comme dans la file d'appel).
+  function nbFiches(valeur) { var n = 0; D.base.forEach(function (b) { if (b.statut === valeur) n++; }); return n; }
+  function pastilleStatut(libelle, ton) { return '<span class="statut-pastille statut--' + esc(ton) + '">' + esc(libelle) + '</span>'; }
+  function statuts(z) {
+    var liste = H.STATUTS_DETAIL.length ? H.STATUTS_DETAIL : H.STATUTS.map(function (v, i) { return { valeur: v, libelle: H.libelle(v), ordre: i + 1, ton: H.tonStatut(v), termine: H.estTermine(v), systeme: !!H.STATUTS_REGLE[v] }; });
+    var lignes = liste.map(function (s, i) {
+      var n = nbFiches(s.valeur), regle = H.STATUTS_REGLE[s.valeur];
+      return '<li class="st-ligne" data-valeur="' + esc(s.valeur) + '">' +
+        '<div class="st-ordre"><button type="button" class="icone-btn st-haut" data-monter="' + i + '" aria-label="Monter « ' + esc(s.libelle) + ' »"' + (i === 0 ? ' disabled' : '') + '>' + icon('gauche') + '</button>' +
+        '<button type="button" class="icone-btn st-bas" data-descendre="' + i + '" aria-label="Descendre « ' + esc(s.libelle) + ' »"' + (i === liste.length - 1 ? ' disabled' : '') + '>' + icon('gauche') + '</button></div>' +
+        '<div class="st-nom">' + pastilleStatut(s.libelle, s.ton) + '<div class="tags">' +
+          U.tag(n ? APP.fmt.entier(n) + ' fiche' + (n > 1 ? 's' : '') : 'Aucune fiche', n ? '' : 'neutre') +
+          (s.termine ? U.tag('Clôt la fiche', 'ok') : '') +
+          (s.systeme ? '<span class="tag tag--neutre" title="' + esc(regle || 'Règle du cockpit') + '">' + icon('lock') + esc(regle || 'Règle du cockpit') + '</span>' : '') +
+        '</div></div>' +
+        '<div class="st-actions"><button type="button" class="btn btn--ghost btn--s" data-modifier="' + i + '">' + icon('edit') + 'Modifier</button>' +
+        (s.systeme ? '<span class="st-verrou" aria-hidden="true"></span>'
+                   : '<button type="button" class="icone-btn st-suppr" data-supprimer="' + i + '" aria-label="Supprimer « ' + esc(s.libelle) + ' »" title="Supprimer">' + icon('trash') + '</button>') + '</div></li>';
+    }).join('');
+    z.innerHTML = U.carte('Statuts d\'appel', '<p class="aide">Les statuts proposés dans « Résultat de l\'appel », dans cet ordre. Un statut renommé garde son historique : seules les fiches et les écrans affichent le nouveau libellé. Les statuts marqués d\'un cadenas portent une règle de l\'écran (date de rappel, n° de doublon, motif de sortie) : ils se renomment et changent de couleur, mais ne se suppriment pas.</p>' +
+      '<ul class="st-liste">' + lignes + '</ul>', { icone: 'filtre', droite: '<button type="button" class="btn btn--main btn--s" id="st-ajouter">Ajouter un statut</button>' });
+    $('#st-ajouter', z).onclick = function () { editer(null, z); };
+    $$('[data-modifier]', z).forEach(function (b) { b.onclick = function () { editer(liste[+b.dataset.modifier], z); }; });
+    $$('[data-supprimer]', z).forEach(function (b) { b.onclick = function () { supprimer(liste[+b.dataset.supprimer], z); }; });
+    $$('[data-monter],[data-descendre]', z).forEach(function (b) {
+      b.onclick = function () {
+        var i = +(b.dataset.monter || b.dataset.descendre), j = b.dataset.monter !== undefined ? i - 1 : i + 1;
+        var ordre = liste.map(function (s) { return s.valeur; }), x = ordre[i]; ordre[i] = ordre[j]; ordre[j] = x;
+        $$('.st-ordre .icone-btn', z).forEach(function (k) { k.disabled = true; });
+        APP.nuageSur('statuts_ordonner', { valeurs: ordre }).then(function (r) { appliquer(r, z, x); }, function (e) { APP.toast(e.message, 'err'); statuts(z); });
+      };
+    });
+  }
+  /** Applique la liste renvoyée par la base, puis redessine en glissant chaque ligne depuis son ancienne place (aucun saut brusque). */
+  function appliquer(r, z, focus) {
+    var avant = {}; $$('.st-ligne', z).forEach(function (li) { avant[li.dataset.valeur] = li.getBoundingClientRect().top; });
+    H.appliquerStatuts(r.statuts); statuts(z); APP.invalider('pilotage');
+    if (!APP.reduit()) $$('.st-ligne', z).forEach(function (li) {
+      var y = avant[li.dataset.valeur];
+      if (y === undefined) { li.classList.add('st-nouveau'); return; }
+      var d = y - li.getBoundingClientRect().top; if (!d) return;
+      li.style.transform = 'translateY(' + d + 'px)'; li.style.transition = 'none';
+      requestAnimationFrame(function () { li.style.transition = ''; li.style.transform = ''; });
+    });
+    if (focus) { var li = $('.st-ligne[data-valeur="' + CSS.escape(focus) + '"]', z); if (li) { li.classList.add('st-touche'); setTimeout(function () { li.classList.remove('st-touche'); }, 1200); } }
+  }
+  function editer(s, z) {
+    var nouveau = !s, ton = s ? s.ton : 'injoignable';
+    var f = APP.fenetre('<form class="modale verre st-form" novalidate><h2>' + (nouveau ? 'Ajouter un statut' : 'Modifier « ' + esc(s.libelle) + ' »') + '</h2>' +
+      '<div class="champ"><label for="st-lib">Libellé affiché</label><input class="saisie" id="st-lib" maxlength="40" autocomplete="off" value="' + esc(s ? s.libelle : '') + '" placeholder="Ex. : Messagerie, Rappel par e-mail…"></div>' +
+      '<div class="champ"><span class="lbl">Couleur</span>' + U.segment(H.TONS, ton, 'data-ton') + '</div>' +
+      '<div class="champ"><span class="lbl">Aperçu</span><div id="st-apercu"></div></div>' +
+      '<label class="interrupteur"><input type="checkbox" id="st-termine"' + ((s ? s.termine : false) ? ' checked' : '') + (s && s.systeme ? ' disabled' : '') + '><i></i><span>Clôt la fiche<small>' +
+        (s && s.systeme ? 'Fixé par la règle de ce statut.' : 'La fiche compte comme traitée dans l\'objectif, l\'avancement et les chiffres de l\'équipe.') + '</small></span></label>' +
+      (s && !nouveau ? '<p class="aide">Les ' + APP.fmt.entier(nbFiches(s.valeur)) + ' fiches qui portent ce statut le gardent : seul l\'affichage change.</p>' : '') +
+      '<div id="st-msg" class="msgs"></div>' +
+      '<div class="actions"><button class="btn btn--main" type="submit">' + (nouveau ? 'Ajouter' : 'Enregistrer') + '</button><button class="btn btn--ghost" type="button" data-non>Annuler</button></div></form>');
+    var form = f.el.querySelector('form'), lib = $('#st-lib', form);
+    var apercu = function () { $('#st-apercu', form).innerHTML = pastilleStatut(lib.value.trim() || 'Nouveau statut', ton); };
+    APP.segment($('.seg', form), ton, function (v) { ton = v; apercu(); });
+    lib.oninput = function () { lib.removeAttribute('aria-invalid'); apercu(); };
+    apercu(); APP.placerSegments(); setTimeout(function () { lib.focus(); }, 60);
+    $('[data-non]', form).onclick = function () { f.fermer(); };
+    form.onsubmit = function (e) {
+      e.preventDefault();
+      var v = lib.value.replace(/\s+/g, ' ').trim(), b = form.querySelector('[type=submit]');
+      if (v.length < 2) { lib.setAttribute('aria-invalid', 'true'); $('#st-msg', form).innerHTML = APP.message('err', 'Le libellé doit contenir au moins 2 caractères.'); lib.focus(); return; }
+      APP.occupe(b, 'Enregistrement…');
+      APP.nuageSur('statut_enregistrer', { valeur: s ? s.valeur : null, libelle: v, ton: ton, termine: $('#st-termine', form).checked }).then(function (r) {
+        f.fermer(); appliquer(r, z, r.statut && r.statut.valeur); APP.toast(nouveau ? 'Statut « ' + v + ' » ajouté.' : 'Statut enregistré.');
+      }, function (err) { APP.libere(b); $('#st-msg', form).innerHTML = APP.message('err', esc(err.message)); if (err.code === 'doublon') { lib.setAttribute('aria-invalid', 'true'); lib.focus(); } });
+    };
+  }
+  function supprimer(s, z) {
+    var n = nbFiches(s.valeur);
+    var choix = H.STATUTS_DETAIL.filter(function (x) { return x.valeur !== s.valeur && SANS_REMPLACEMENT.indexOf(x.valeur) < 0; });
+    var f = APP.fenetre('<form class="modale verre st-form" novalidate><h2>Supprimer « ' + esc(s.libelle) + ' » ?</h2>' +
+      (n ? '<div class="aide"><b>' + APP.fmt.entier(n) + ' fiche' + (n > 1 ? 's portent' : ' porte') + ' ce statut.</b> Choisissez celui qu\'elle' + (n > 1 ? 's' : '') + ' prendr' + (n > 1 ? 'ont' : 'a') + ' : le changement est tracé dans l\'historique de chaque fiche et au journal. La personne qui a traité la fiche ne change pas.</div>' +
+           '<div class="champ"><label for="st-rempl">Remplacer par</label><select class="saisie" id="st-rempl">' + choix.map(function (x) { return '<option value="' + esc(x.valeur) + '"' + (x.valeur === 'À appeler' ? ' selected' : '') + '>' + esc(x.libelle) + '</option>'; }).join('') + '</select></div>' +
+           '<p class="aide">« À rappeler », « Doublon » et « Ancien client » ne sont pas proposés : ils demandent une information propre à chaque fiche.</p>'
+         : '<div class="aide">Aucune fiche ne porte ce statut. Il disparaîtra de « Résultat de l\'appel » pour toute l\'équipe ; l\'historique des appels passés le conserve.</div>') +
+      '<div id="st-msg" class="msgs"></div>' +
+      '<div class="actions"><button class="btn btn--danger" type="submit">' + icon('trash') + (n ? 'Supprimer et remplacer' : 'Supprimer') + '</button><button class="btn btn--ghost" type="button" data-non>Annuler</button></div></form>');
+    var form = f.el.querySelector('form');
+    $('[data-non]', form).onclick = function () { f.fermer(); };
+    form.onsubmit = function (e) {
+      e.preventDefault();
+      var b = form.querySelector('[type=submit]'), sel = $('#st-rempl', form), rempl = sel ? sel.value : null;
+      APP.occupe(b, 'Suppression…');
+      APP.nuageSur('statut_supprimer', { valeur: s.valeur, remplacement: rempl }).then(function (r) {
+        f.fermer();
+        var fin = function () { appliquer(r, z); APP.toast(r.fiches ? '« ' + s.libelle + ' » supprimé : ' + APP.fmt.entier(r.fiches) + ' fiche' + (r.fiches > 1 ? 's passées' : ' passée') + ' à « ' + H.libelle(r.remplacement) + ' ».' : '« ' + s.libelle + ' » supprimé.'); };
+        // les fiches remplacées arrivent par l'actualisation légère (maj_le mis à jour par la base)
+        return r.fiches ? D.actualiser({ force: true }).then(fin, fin) : fin();
+      }, function (err) {
+        APP.libere(b);
+        // la base compte elle-même : si une fiche a pris ce statut entre-temps, on recharge pour proposer le remplacement
+        if (err.code === 'utilise') { f.fermer(); D.actualiser({ force: true }).then(function () { supprimer(s, z); }); APP.toast(err.message, 'err'); return; }
+        $('#st-msg', form).innerHTML = APP.message('err', esc(err.message));
+      });
+    };
+  }
+
   /* ------------------------------------------------------------------ cycle de vie */
-  var RENDU = { objectif: objectif, equipe: equipe, reporting: reporting, journal: journal, donnees: donnees,
+  var RENDU = { objectif: objectif, equipe: equipe, reporting: reporting, journal: journal, donnees: donnees, statuts: statuts,
     tickets: function (z) { z.innerHTML = U.carte('Tickets de l\'équipe', '<div id="tk-liste"></div>', { icone: 'ticket' }); APP.tickets.gerer($('#tk-liste', z)); },
     exports: function (z) { z.innerHTML = U.carte('Exports', '<div class="export-bloc" id="px-bloc"></div>', { icone: 'download' }); APP.exports.bloc($('#px-bloc', z)); } };
   function section() {

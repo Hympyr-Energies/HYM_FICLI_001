@@ -528,6 +528,24 @@ body:not(.pret) .hd,body:not(.pret) .app,body:not(.pret) .basse,body:not(.pret) 
 /* reprogrammation en lot */
 .lot{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3) var(--s4);padding:var(--s3) var(--s4);border-radius:var(--r-lg);background:var(--surface);border:var(--hair) solid var(--filet);margin:var(--s3) 0}
 .lot .case{margin-top:0;font-weight:500}.lot [data-reprog]{margin-left:auto}
+
+/* ---------- Pilotage > Statuts (administrateur) ---------- */
+.st-liste{display:grid;gap:var(--s2);margin-top:var(--s4)}
+.st-ligne{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--s4);padding:var(--s3) var(--s4);border-radius:var(--r-lg);border:var(--hair) solid var(--filet);background:var(--surface);transition:transform .45s var(--ease),background .4s,border-color .4s}
+.st-ligne.st-touche{background:var(--surface-2);border-color:var(--accent)}
+.st-ligne.st-nouveau{animation:entre .45s var(--ease)}
+.st-ordre{display:flex;gap:var(--s1)}
+.st-ordre .icone-btn{width:calc(var(--k)*34);height:calc(var(--k)*34)}
+.st-haut svg{transform:rotate(90deg)}.st-bas svg{transform:rotate(-90deg)}
+.st-nom{display:grid;gap:var(--s2);justify-items:start;min-width:0}
+.st-nom .tags{margin-top:0;max-width:100%}
+.st-nom .tag{white-space:normal;max-width:100%;padding-block:calc(var(--k)*3);line-height:1.3}
+.st-actions{display:flex;align-items:center;gap:var(--s2);justify-content:flex-end}
+.st-actions .icone-btn,.st-verrou{width:calc(var(--k)*38);height:calc(var(--k)*38)}
+.st-suppr:hover{background:var(--err-bg);border-color:var(--err-bord);color:var(--err)}
+.st-verrou{display:block;flex:none}
+.st-form .seg{width:100%}
+.st-form #st-apercu{min-height:calc(var(--k)*32)}
 .rappel--case{justify-content:flex-start;cursor:pointer}.rappel--case .rappel-corps{flex:1}
 .rappel-case{flex:none;width:calc(var(--k)*20);height:calc(var(--k)*20);accent-color:var(--action);cursor:pointer}
 .rappel.coche{border-color:var(--action);box-shadow:inset 0 0 0 1px var(--action)}
@@ -626,6 +644,7 @@ body:not(.pret) .hd,body:not(.pret) .app,body:not(.pret) .basse,body:not(.pret) 
   .toasts{width:calc(100% - var(--s5))}
   .modale{padding:var(--s5)}
 }
+@media (max-width:767px){.st-ligne{grid-template-columns:auto minmax(0,1fr);gap:var(--s3)}.st-actions{grid-column:1/-1;justify-content:space-between}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;transition-duration:.01ms!important}}
 @media (forced-colors:active){.verre{border:thin solid CanvasText;background:Canvas;color:CanvasText}}
 @media print{.hd,.basse,.toasts,.fond,.fab{display:none!important}}
