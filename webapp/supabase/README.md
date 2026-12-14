@@ -40,7 +40,7 @@ insert into public.fificli_membres (email, nom, role) values
 ## Réglages Authentication à vérifier (tableau de bord)
 
 - *Sign In / Providers* : désactiver les inscriptions libres.
-- *URL Configuration* : « Site URL » = adresse de la page (`https://quentindebrie-code.github.io/HYM_FICLI_001/webapp/`) pour que le lien de réinitialisation ramène à l'outil.
+- *URL Configuration* : « Site URL » = adresse de la page (`https://hympyr-energies.github.io/HYM_FICLI_001/webapp/`) pour que le lien de réinitialisation ramène à l'outil.
 
 ## Sécurité
 
